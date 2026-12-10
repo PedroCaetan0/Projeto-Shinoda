@@ -8,6 +8,7 @@
 #include "LumenProtocol.h"
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define RXD2 32
 #define TXD2 33
@@ -40,6 +41,11 @@ const uint16_t modomanual_solicitadoAddress = 133;
 const uint16_t voltarmenu_solicitadoAddress = 134;
 const uint16_t auto_statusAddress = 135;
 const uint16_t modoauto_solicitadoAddress = 136;
+const uint16_t senha_teclaAddress = 141;
+const uint16_t senha_slot_1Address = 142;
+const uint16_t senha_slot_2Address = 143;
+const uint16_t senha_slot_3Address = 144;
+const uint16_t senha_slot_4Address = 145;
 
 // Pacotes de cada variável, conforme o Code Template do UnicView Studio.
 lumen_packet_t backlight_brightnessPacket = { backlight_brightnessAddress, kS32, 0 };
@@ -56,6 +62,11 @@ lumen_packet_t modomanual_solicitadoPacket = { modomanual_solicitadoAddress, kBo
 lumen_packet_t voltarmenu_solicitadoPacket = { voltarmenu_solicitadoAddress, kBool, 0 };
 lumen_packet_t auto_statusPacket = { auto_statusAddress, kString, 0 };
 lumen_packet_t modoauto_solicitadoPacket = { modoauto_solicitadoAddress, kBool, 0 };
+lumen_packet_t senha_teclaPacket = { senha_teclaAddress, kS32, 0 };
+lumen_packet_t senha_slot_1Packet = { senha_slot_1Address, kString, 0 };
+lumen_packet_t senha_slot_2Packet = { senha_slot_2Address, kString, 0 };
+lumen_packet_t senha_slot_3Packet = { senha_slot_3Address, kString, 0 };
+lumen_packet_t senha_slot_4Packet = { senha_slot_4Address, kString, 0 };
 
 //Variáveis
 double temperaturaDesejadaSecagem = 0.0;
@@ -64,6 +75,10 @@ bool menuAtivo = false;
 bool modoManualAtivo = false;
 uint8_t quadroApresentacao = 0;  // 0 = sem apresentação em andamento
 unsigned long inicioQuadroMs = 0;
+
+//Controle da entrada de senha na IHM.
+char senhaDigitada[5] = "";
+uint8_t quantidadeDigitosSenha = 0;
 
 //Constantes
 const int32_t TELA_APRESENTACAO_1 = 8;
@@ -74,6 +89,9 @@ const int32_t TELA_STANDBY = 7;
 const int32_t BRILHO_OPERACAO = 80;
 const unsigned long DURACAO_QUADRO_MS = 1500;
 const int32_t TELA_AUTOMATICO = 10;
+const int32_t TELA_ACESSO_CALIBRACAO = 11;
+const int32_t TELA_CALIBRACAO = 12;
+const char SENHA_CALIBRACAO[] = "1234";  // Senha provisoria para os testes.
 
 enum EstadoAutomatico {
   AUTO_INATIVO,
@@ -172,8 +190,115 @@ bool processarTeclaManual(const String& entrada) {
   return true;
 }
 
+void atualizarTextoSenha(lumen_packet_t* packet, const char* texto) {
+  if (packet == nullptr) {
+    return;
+  }
+
+  snprintf(packet->data._string, sizeof(packet->data._string), "%s", texto);
+  lumen_write_packet(packet);
+}
+
+void atualizarIndicadorSenha(uint8_t indice) {
+  lumen_packet_t* indicador = nullptr;
+
+  switch (indice) {
+    case 0: indicador = &senha_slot_1Packet; break;
+    case 1: indicador = &senha_slot_2Packet; break;
+    case 2: indicador = &senha_slot_3Packet; break;
+    case 3: indicador = &senha_slot_4Packet; break;
+    default: return;
+  }
+
+  atualizarTextoSenha(indicador, "●");
+}
+
+void limparIndicadorSenha(uint8_t indice) {
+  lumen_packet_t* indicador = nullptr;
+
+  switch (indice) {
+    case 0: indicador = &senha_slot_1Packet; break;
+    case 1: indicador = &senha_slot_2Packet; break;
+    case 2: indicador = &senha_slot_3Packet; break;
+    case 3: indicador = &senha_slot_4Packet; break;
+    default: return;
+  }
+
+  atualizarTextoSenha(indicador, "○");
+}
+
+void inicializarEntradaSenha() {
+  quantidadeDigitosSenha = 0;
+  senhaDigitada[0] = '\0';
+
+  // O valor -1 garante que o primeiro clique, inclusive no botão 0, seja detectado.
+  senha_teclaPacket.data._s32 = -1;
+  lumen_write_packet(&senha_teclaPacket);
+
+  atualizarTextoSenha(&senha_slot_1Packet, "○");
+  atualizarTextoSenha(&senha_slot_2Packet, "○");
+  atualizarTextoSenha(&senha_slot_3Packet, "○");
+  atualizarTextoSenha(&senha_slot_4Packet, "○");
+}
+
+bool processarTeclaSenha(lumen_packet_t* packet) {
+  if (packet == nullptr || packet->address != senha_teclaAddress) {
+    return false;
+  }
+
+  const int32_t numero = packet->data._s32;
+
+  if (numero == -2) {
+    if (quantidadeDigitosSenha > 0) {
+      quantidadeDigitosSenha--;
+      senhaDigitada[quantidadeDigitosSenha] = '\0';
+      limparIndicadorSenha(quantidadeDigitosSenha);
+
+      Serial.print("Ultimo digito apagado. Digitos restantes: ");
+      Serial.println(quantidadeDigitosSenha);
+    } else {
+      Serial.println("Nao ha digitos para apagar.");
+    }
+  } else if (numero == -3) {
+    if (quantidadeDigitosSenha < 4) {
+      Serial.println("Senha incompleta. Digite os quatro digitos.");
+    } else if (strcmp(senhaDigitada, SENHA_CALIBRACAO) == 0) {
+      Serial.println("Senha correta. Acesso a calibracao liberado.");
+      inicializarEntradaSenha();
+      abrirTela(TELA_CALIBRACAO);
+    } else {
+      Serial.println("Senha incorreta. Tente novamente.");
+      inicializarEntradaSenha();
+    }
+  } else if (numero >= 0 && numero <= 9) {
+    if (quantidadeDigitosSenha < 4) {
+      senhaDigitada[quantidadeDigitosSenha] = static_cast<char>('0' + numero);
+      senhaDigitada[quantidadeDigitosSenha + 1] = '\0';
+
+      atualizarIndicadorSenha(quantidadeDigitosSenha);
+      quantidadeDigitosSenha++;
+
+      Serial.print("Digito recebido. Posicao preenchida: ");
+      Serial.println(quantidadeDigitosSenha);
+    } else {
+      Serial.println("Entrada de senha completa: limite de 4 digitos.");
+    }
+  }
+
+  // Restaura o valor para permitir cliques consecutivos no mesmo numero.
+  senha_teclaPacket.data._s32 = -1;
+  lumen_write_packet(&senha_teclaPacket);
+
+  return true;
+}
+
 void processPacket(lumen_packet_t* packet) {
   if (packet == nullptr) {
+    return;
+  }
+
+  //Recebendo os numeros digitados na tela de acesso a calibracao.
+  if (processarTeclaSenha(packet)) {
     return;
   }
 
@@ -301,6 +426,8 @@ void lerInformacaoDoMonitor() {
     8 - Apresentacao 1
     9 - Menu
     10 - Tela Auto
+    11 - Acesso a calibracao
+    12 - Calibracao do sensor
   */
 
   if (entrada.startsWith("tela ")) {
@@ -311,7 +438,7 @@ void lerInformacaoDoMonitor() {
     char* fim;
     long indice = strtol(inicio, &fim, 10);
 
-    if (fim == inicio || *fim != '\0' || indice < 0 || indice > TELA_AUTOMATICO) {
+    if (fim == inicio || *fim != '\0' || indice < 0 || indice > TELA_CALIBRACAO) {
       Serial.println("Use: tela N, com o indice de uma tela do projeto.");
       return;
     }
@@ -467,6 +594,7 @@ void setup() {
   Serial.begin(LCM_BAUD_RATE);
   Serial.setTimeout(50);
   Serial2.begin(LCM_BAUD_RATE, SERIAL_8N1, RXD2, TXD2);
+  inicializarEntradaSenha();
   entrarEmStandby();
   Serial.println("Iniciando...");
 }
